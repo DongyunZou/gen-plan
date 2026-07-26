@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import review
+from skills.superman.scripts import review
 
 REVIEW_RESPONSE = """AGREE: sound
 DISAGREE: None

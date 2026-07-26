@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render and transactionally install gen-plan for Kimi, Claude, and Codex."""
+"""Render and transactionally install the planning skills for three hosts."""
 
 from __future__ import annotations
 
@@ -19,31 +19,51 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
 
 Host = Literal["kimi", "claude", "codex"]
+Skill = Literal["gen-idea", "gen-plan", "superman"]
 
 HOSTS: tuple[Host, ...] = ("kimi", "claude", "codex")
+SKILLS: tuple[Skill, ...] = ("gen-idea", "gen-plan", "superman")
 REPOSITORY_ID = "gen-plan"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MANIFEST_NAME = ".gen-plan-manifest.json"
 SOURCE_FILES: dict[str, int] = {
-    "SKILL.md": 0o644,
-    "assets/plan-template.md": 0o644,
-    "references/reviewers.md": 0o644,
+    "skills/gen-idea/SKILL.md": 0o644,
+    "skills/gen-idea/agents/openai.yaml": 0o644,
+    "skills/gen-idea/assets/spec-template.md": 0o644,
+    "skills/gen-plan/SKILL.md": 0o644,
+    "skills/gen-plan/agents/openai.yaml": 0o644,
+    "skills/gen-plan/assets/plan-template.md": 0o644,
+    "skills/superman/SKILL.md": 0o644,
+    "skills/superman/agents/openai.yaml": 0o644,
+    "skills/superman/references/reviewers.md": 0o644,
+    "skills/superman/scripts/review.py": 0o755,
     "scripts/install.py": 0o755,
-    "scripts/review.py": 0o755,
 }
-INSTALLED_FILES = frozenset(
-    {
-        "SKILL.md",
-        "assets/plan-template.md",
-        "references/reviewers.md",
-        "scripts/review.py",
-    }
+SKILL_LAYOUT: dict[Skill, dict[str, str]] = {
+    "gen-idea": {
+        "SKILL.md": "skills/gen-idea/SKILL.md",
+        "agents/openai.yaml": "skills/gen-idea/agents/openai.yaml",
+        "assets/spec-template.md": "skills/gen-idea/assets/spec-template.md",
+    },
+    "gen-plan": {
+        "SKILL.md": "skills/gen-plan/SKILL.md",
+        "agents/openai.yaml": "skills/gen-plan/agents/openai.yaml",
+        "assets/plan-template.md": "skills/gen-plan/assets/plan-template.md",
+    },
+    "superman": {
+        "SKILL.md": "skills/superman/SKILL.md",
+        "agents/openai.yaml": "skills/superman/agents/openai.yaml",
+        "references/reviewers.md": "skills/superman/references/reviewers.md",
+        "scripts/review.py": "skills/superman/scripts/review.py",
+    },
+}
+INSTALLED_FILES: dict[Skill, frozenset[str]] = {
+    skill: frozenset(layout) for skill, layout in SKILL_LAYOUT.items()
+}
+LEGACY_GEN_PLAN_FILES = frozenset(
+    {"SKILL.md", "assets/plan-template.md", "references/reviewers.md", "scripts/review.py"}
 )
 LEGACY_KIMI_PATHS = frozenset({"SKILL.md", "plan-template.md"})
-KIMI_WHEN_TO_USE = (
-    "When the user wants to plan a feature, refactor, migration, or architecture change before "
-    "implementation; triggers on gen-plan, generate a plan, 生成计划, or 帮我规划"
-)
 TOKEN_SKILL_DIR = "{" * 2 + "SKILL_DIR" + "}" * 2
 TOKEN_HOST = "{" * 2 + "HOST" + "}" * 2
 TOKEN_OPEN = b"{" * 2
@@ -67,6 +87,7 @@ class Candidate:
     """Rendered target and its current ownership state."""
 
     host: Host
+    skill: Skill
     target: Path
     files: dict[str, RenderedFile]
     manifest: bytes
@@ -164,8 +185,6 @@ def _render_skill(source: bytes, host: Host, target: Path, source_digest: str) -
         "name": metadata["name"],
         "description": metadata["description"],
     }
-    if host == "kimi":
-        rendered_metadata["whenToUse"] = KIMI_WHEN_TO_USE
     frontmatter = ["---"]
     frontmatter.extend(f"{key}: {_yaml_string(value)}" for key, value in rendered_metadata.items())
     frontmatter.append("---")
@@ -189,17 +208,17 @@ def _render_script(source: bytes, source_digest: str) -> bytes:
 
 
 def render_files(
-    source_root: Path, host: Host, target: Path
+    source_root: Path, skill: Skill, host: Host, target: Path
 ) -> tuple[dict[str, RenderedFile], str]:
-    """Render the exact installed file set for one host."""
+    """Render the exact installed file set for one skill and host."""
     digest = _source_digest(source_root)
     result: dict[str, RenderedFile] = {}
-    for relative in sorted(INSTALLED_FILES):
-        mode = SOURCE_FILES[relative]
-        source = (source_root / relative).read_bytes()
+    for relative, source_relative in sorted(SKILL_LAYOUT[skill].items()):
+        mode = SOURCE_FILES[source_relative]
+        source = (source_root / source_relative).read_bytes()
         if relative == "SKILL.md":
             content = _render_skill(source, host, target, digest)
-        elif relative == "assets/plan-template.md":
+        elif relative.startswith("assets/") or relative == "agents/openai.yaml":
             content = source
         elif relative.endswith(".py"):
             content = _render_script(source, digest)
@@ -214,7 +233,7 @@ def render_files(
 
 def _validate_frontmatter(content: bytes, host: Host) -> None:
     metadata, _ = _parse_frontmatter(content.decode("utf-8"))
-    allowed = {"name", "description", "whenToUse"} if host == "kimi" else {"name", "description"}
+    allowed = {"name", "description"}
     if set(metadata) != allowed:
         raise InstallError(f"invalid {host} frontmatter keys: {sorted(metadata)}")
 
@@ -223,12 +242,15 @@ def _file_digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def _manifest_bytes(host: Host, files: Mapping[str, RenderedFile], source_digest: str) -> bytes:
+def _manifest_bytes(
+    host: Host, skill: Skill, files: Mapping[str, RenderedFile], source_digest: str
+) -> bytes:
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "repository_id": REPOSITORY_ID,
         "source_digest": source_digest,
         "target_host": host,
+        "target_skill": skill,
         "owned_files": [
             {
                 "path": relative,
@@ -252,7 +274,7 @@ def _safe_relative(value: str) -> str:
 
 
 def _load_manifest(
-    target: Path, expected_host: Host
+    target: Path, expected_host: Host, expected_skill: Skill
 ) -> tuple[frozenset[str], dict[str, Any] | None]:
     path = target / MANIFEST_NAME
     if not path.exists():
@@ -263,12 +285,17 @@ def _load_manifest(
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise InstallError(f"cannot parse manifest {path}: {error}") from error
-    if not isinstance(raw, dict) or raw.get("schema_version") != SCHEMA_VERSION:
+    if not isinstance(raw, dict) or raw.get("schema_version") not in {1, SCHEMA_VERSION}:
         raise InstallError(f"unsupported manifest schema: {path}")
     if raw.get("repository_id") != REPOSITORY_ID:
         raise InstallError(f"manifest belongs to another repository: {path}")
     if raw.get("target_host") != expected_host:
         raise InstallError(f"manifest host does not match {expected_host}: {path}")
+    if raw.get("schema_version") == 1:
+        if expected_skill != "gen-plan":
+            raise InstallError(f"legacy manifest cannot manage {expected_skill}: {path}")
+    elif raw.get("target_skill") != expected_skill:
+        raise InstallError(f"manifest skill does not match {expected_skill}: {path}")
     owned_raw = raw.get("owned_files")
     if not isinstance(owned_raw, list):
         raise InstallError(f"manifest owned_files must be a list: {path}")
@@ -277,7 +304,10 @@ def _load_manifest(
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
             raise InstallError(f"invalid manifest entry: {path}")
         relative = _safe_relative(entry["path"])
-        if relative not in SOURCE_FILES:
+        allowed = set(INSTALLED_FILES[expected_skill])
+        if expected_skill == "gen-plan":
+            allowed.update(LEGACY_GEN_PLAN_FILES)
+        if relative not in allowed:
             raise InstallError(f"manifest claims an unsupported path: {relative}")
         digest = entry.get("sha256")
         mode = entry.get("mode")
@@ -292,13 +322,18 @@ def _load_manifest(
     return frozenset(owned), raw
 
 
-def target_for(host: Host, home: Path, codex_home: Path | None = None) -> Path:
+def target_for(
+    host: Host,
+    home: Path,
+    codex_home: Path | None = None,
+    skill: Skill = "gen-plan",
+) -> Path:
     """Resolve the installation directory for a host."""
     if host == "kimi":
-        return home / ".kimi-code" / "skills" / "gen-plan"
+        return home / ".kimi-code" / "skills" / skill
     if host == "claude":
-        return home / ".claude" / "skills" / "gen-plan"
-    return (codex_home or home / ".codex") / "skills" / "gen-plan"
+        return home / ".claude" / "skills" / skill
+    return (codex_home or home / ".codex") / "skills" / skill
 
 
 def _assert_no_symlink_components(path: Path) -> None:
@@ -328,14 +363,15 @@ def stage_candidate(
     *,
     source_root: Path,
     host: Host,
+    skill: Skill,
     target: Path,
     adopt_existing: bool,
 ) -> Candidate:
     """Render and validate one target without writing it."""
     _assert_no_symlink_components(target)
-    old_owned, old_manifest = _load_manifest(target, host)
+    old_owned, old_manifest = _load_manifest(target, host, skill)
     adopted: frozenset[str] = frozenset()
-    if old_manifest is None and target.exists():
+    if old_manifest is None and target.exists() and skill == "gen-plan":
         legacy_present = frozenset(
             relative for relative in LEGACY_KIMI_PATHS if (target / relative).exists()
         )
@@ -350,13 +386,14 @@ def stage_candidate(
                     raise InstallError(f"unsafe legacy path: {legacy}")
             adopted = legacy_present
 
-    files, source_digest = render_files(source_root, host, target)
+    files, source_digest = render_files(source_root, skill, host, target)
     _assert_candidate_collision_safe(target, set(files), old_owned, adopted)
     return Candidate(
         host=host,
+        skill=skill,
         target=target,
         files=files,
-        manifest=_manifest_bytes(host, files, source_digest),
+        manifest=_manifest_bytes(host, skill, files, source_digest),
         old_owned=old_owned,
         adopted_legacy=adopted,
         source_digest=source_digest,
@@ -385,6 +422,7 @@ def candidate_operations(candidate: Candidate) -> list[dict[str, Any]]:
         operations.append(
             {
                 "target": candidate.host,
+                "skill": candidate.skill,
                 "operation": "remove",
                 "path": relative,
                 "old_digest": _file_digest(old),
@@ -405,6 +443,7 @@ def candidate_operations(candidate: Candidate) -> list[dict[str, Any]]:
         operations.append(
             {
                 "target": candidate.host,
+                "skill": candidate.skill,
                 "operation": "change" if path.exists() else "add",
                 "path": relative,
                 "old_digest": _file_digest(old) if path.exists() else None,
@@ -418,6 +457,7 @@ def candidate_operations(candidate: Candidate) -> list[dict[str, Any]]:
         operations.append(
             {
                 "target": candidate.host,
+                "skill": candidate.skill,
                 "operation": "change" if manifest_path.exists() else "add",
                 "path": MANIFEST_NAME,
                 "old_digest": _file_digest(old_manifest) if manifest_path.exists() else None,
@@ -511,7 +551,7 @@ def _persist_backup(
     existing = {path: state for path, state in snapshot.files.items() if state.exists}
     if not existing:
         return None
-    backup = backup_root / transaction_id / candidate.host
+    backup = backup_root / transaction_id / candidate.host / candidate.skill
     for path, state in existing.items():
         try:
             relative = path.relative_to(candidate.target)
@@ -523,6 +563,7 @@ def _persist_backup(
         "schema_version": SCHEMA_VERSION,
         "target": str(candidate.target),
         "host": candidate.host,
+        "skill": candidate.skill,
         "files": [str(path.relative_to(candidate.target)) for path in sorted(existing)],
     }
     _atomic_write(
@@ -540,11 +581,13 @@ def install_candidates(
     fail_after_operations: int | None = None,
 ) -> list[Path]:
     """Commit all candidates as one transaction, rolling every target back on failure."""
-    snapshots = {candidate.host: _snapshot(candidate) for candidate in candidates}
+    snapshots = {candidate.target: _snapshot(candidate) for candidate in candidates}
     transaction_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
     backups: list[Path] = []
     for candidate in candidates:
-        backup = _persist_backup(candidate, snapshots[candidate.host], backup_root, transaction_id)
+        backup = _persist_backup(
+            candidate, snapshots[candidate.target], backup_root, transaction_id
+        )
         if backup is not None:
             backups.append(backup)
 
@@ -585,9 +628,9 @@ def install_candidates(
         rollback_errors: list[str] = []
         for candidate in reversed(candidates):
             try:
-                _restore_snapshot(snapshots[candidate.host])
+                _restore_snapshot(snapshots[candidate.target])
             except Exception as rollback_error:
-                rollback_errors.append(f"{candidate.host}: {rollback_error}")
+                rollback_errors.append(f"{candidate.host}/{candidate.skill}: {rollback_error}")
         detail = f"; rollback errors: {', '.join(rollback_errors)}" if rollback_errors else ""
         raise InstallError(f"transaction failed and was rolled back: {error}{detail}") from error
     return backups
@@ -603,13 +646,17 @@ def restore_backup(backup: Path, *, home: Path, codex_home: Path | None = None) 
         recovery = json.loads(recovery_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise InstallError(f"cannot parse recovery metadata: {error}") from error
-    if not isinstance(recovery, dict) or recovery.get("schema_version") != SCHEMA_VERSION:
+    if not isinstance(recovery, dict) or recovery.get("schema_version") not in {1, SCHEMA_VERSION}:
         raise InstallError("unsupported recovery schema")
     host_value = recovery.get("host")
     if not isinstance(host_value, str) or host_value not in HOSTS:
         raise InstallError("invalid recovery host")
     host: Host = host_value
-    target = target_for(host, home, codex_home).resolve()
+    skill_value = recovery.get("skill", "gen-plan")
+    if not isinstance(skill_value, str) or skill_value not in SKILLS:
+        raise InstallError("invalid recovery skill")
+    skill: Skill = skill_value
+    target = target_for(host, home, codex_home, skill).resolve()
     if recovery.get("target") != str(target):
         raise InstallError("recovery target does not match the selected home")
     files_value = recovery.get("files")
@@ -622,7 +669,7 @@ def restore_backup(backup: Path, *, home: Path, codex_home: Path | None = None) 
         if not source.is_file():
             raise InstallError(f"missing recovery file: {source}")
 
-    current_owned, current_manifest = _load_manifest(target, host)
+    current_owned, current_manifest = _load_manifest(target, host, skill)
     if current_manifest is None:
         raise InstallError(f"target is not a managed installation: {target}")
     for relative in backup_files - current_owned - {MANIFEST_NAME}:
@@ -632,6 +679,7 @@ def restore_backup(backup: Path, *, home: Path, codex_home: Path | None = None) 
 
     rollback_candidate = Candidate(
         host=host,
+        skill=skill,
         target=target,
         files={},
         manifest=b"",
@@ -709,10 +757,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             stage_candidate(
                 source_root=source_root,
                 host=host,
-                target=target_for(host, home, codex_home),
+                skill=skill,
+                target=target_for(host, home, codex_home, skill),
                 adopt_existing=cast(bool, args.adopt_existing),
             )
             for host in _hosts_from_target(cast(str, args.target))
+            for skill in SKILLS
         ]
         operations = [
             operation for candidate in candidates for operation in candidate_operations(candidate)
@@ -742,7 +792,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         mode = "DRY-RUN" if args.dry_run else "INSTALLED"
         print(f"{mode}: {len(operations)} operation(s)")
         for operation in operations:
-            print(f"{operation['target']}: {operation['operation']} {operation['path']}")
+            print(
+                f"{operation['target']}/{operation['skill']}: "
+                f"{operation['operation']} {operation['path']}"
+            )
             if args.dry_run and operation["diff"]:
                 print(operation["diff"], end="" if operation["diff"].endswith("\n") else "\n")
         if not args.dry_run:

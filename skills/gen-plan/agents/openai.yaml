@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gen Plan"
+  short_description: "Turn a settled spec into an implementation plan"
+  default_prompt: "Use $gen-plan to turn this approved spec into a repo-grounded implementation plan."

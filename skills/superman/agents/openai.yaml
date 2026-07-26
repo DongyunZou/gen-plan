@@ -1,0 +1,4 @@
+interface:
+  display_name: "Superman"
+  short_description: "Create and review a launch-ready plan"
+  default_prompt: "Use $superman to turn this feature idea into a reviewed, launch-ready plan."

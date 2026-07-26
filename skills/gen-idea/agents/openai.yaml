@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gen Idea"
+  short_description: "Clarify an idea and produce a grounded spec"
+  default_prompt: "Use $gen-idea to clarify this idea and produce a repo-grounded spec."

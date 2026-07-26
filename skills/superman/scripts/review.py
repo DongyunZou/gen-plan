@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a configured external reviewer and preserve deterministic audit artifacts."""
+"""Run a configured Superman reviewer and preserve deterministic audit artifacts."""
 
 from __future__ import annotations
 
